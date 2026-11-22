@@ -54,3 +54,42 @@ def test_existing_index_survives_failed_rebuild(materials):
         build_index(source, database, rebuild=True, embedder=embed)
     assert database.read_bytes() == before
     assert not list(database.parent.glob(".rag-build-*"))
+
+
+def test_search_with_neighbors_adds_adjacent_pages_without_duplicates(tmp_path, monkeypatch):
+    source = tmp_path / "lectures.json"
+    source.write_text(json.dumps([
+        {"id": "lec01-main", "title": "講義1", "content": [
+            {"section": "章", "content": [
+                {"id": f"lec01-main-p{p:03d}", "title": f"ページ{p}", "page": p, "content": f"本文{p}"}
+                for p in (1, 2, 3, 4)
+            ]}
+        ]},
+        {"id": "lec02-main", "title": "講義2", "content": [
+            {"section": "章", "content": [
+                {"id": "lec02-main-p001", "title": "別資料1", "page": 1, "content": "別資料本文1"}
+            ]}
+        ]},
+    ], ensure_ascii=False), encoding="utf-8")
+
+    fake_hits = [
+        {"page_id": "lec01-main-p002", "document_id": "lec01-main", "lecture": 1,
+         "document_title": "講義1", "section": "章", "title": "ページ2", "page": 2,
+         "content": "本文2", "distance": 0.1},
+        {"page_id": "lec01-main-p003", "document_id": "lec01-main", "lecture": 1,
+         "document_title": "講義1", "section": "章", "title": "ページ3", "page": 3,
+         "content": "本文3", "distance": 0.2},
+    ]
+    monkeypatch.setattr(retrieval, "search", lambda _q: fake_hits)
+
+    results = retrieval.search_with_neighbors("質問", window=1, source=source)
+    assert [r["page_id"] for r in results] == [
+        "lec01-main-p001", "lec01-main-p002", "lec01-main-p003", "lec01-main-p004"
+    ]
+    by_id = {r["page_id"]: r for r in results}
+    assert by_id["lec01-main-p001"]["match_type"] == "neighbor"
+    assert by_id["lec01-main-p002"]["match_type"] == "hit"
+    assert by_id["lec01-main-p002"]["distance"] == pytest.approx(0.1)
+    assert by_id["lec01-main-p003"]["match_type"] == "hit"
+    assert by_id["lec01-main-p003"]["distance"] == pytest.approx(0.2)
+    assert by_id["lec01-main-p004"]["match_type"] == "neighbor"

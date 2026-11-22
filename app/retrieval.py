@@ -138,6 +138,52 @@ def search(query: str) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+def search_with_neighbors(query: str, window: int = 1, source: Path = RAG_SOURCE) -> list[dict]:
+    """ベクトル検索の結果に、同じ資料内の前後windowページを重複なく追加して返す。"""
+    hits = search(query)
+    if window <= 0 or not hits:
+        return hits
+
+    pages_by_doc_page = {
+        (page["document_id"], page["page"]): page
+        for page in load_pages(source)
+    }
+    hit_by_id = {hit["page_id"]: hit for hit in hits}
+    seen: set[str] = set()
+    results: list[dict] = []
+
+    for hit in hits:
+        doc_id = hit.get("document_id")
+        page_num = hit.get("page")
+        if doc_id is None or page_num is None:
+            page_id = hit.get("page_id")
+            if page_id is None or page_id not in seen:
+                if page_id is not None:
+                    seen.add(page_id)
+                results.append(hit)
+            continue
+
+        for offset in range(-window, window + 1):
+            if offset == 0:
+                page = hit
+            else:
+                page = pages_by_doc_page.get((doc_id, page_num + offset))
+                if page is None:
+                    continue
+
+            page_id = page["page_id"]
+            if page_id in seen:
+                continue
+            seen.add(page_id)
+
+            if page_id in hit_by_id:
+                results.append({**hit_by_id[page_id], "match_type": "hit"})
+            else:
+                results.append({**page, "match_type": "neighbor", "neighbor_of": hit["page_id"]})
+
+    return results
+
+
 def search_graph(query: str) -> dict:
     """ベクトル検索を入口に、前後ページと共通用語で候補を広げる。"""
     pages = {page["page_id"]: page for page in load_pages(RAG_SOURCE)}
