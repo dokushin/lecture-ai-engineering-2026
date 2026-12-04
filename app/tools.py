@@ -7,6 +7,7 @@
 import json
 from functools import cache
 from pathlib import Path
+import random
 
 from app.config import api_error_message
 
@@ -76,7 +77,8 @@ def get_lecture_summary(lecture: int) -> str:
     """
     path = DATA_DIR / "lectures" / f"{lecture:02d}.md"
     if not path.exists():
-        available = sorted(p.stem for p in (DATA_DIR / "lectures").glob("*.md"))
+        available = sorted(p.stem for p in (
+            DATA_DIR / "lectures").glob("*.md"))
         return f"第{lecture}回の要点はまだありません。用意されている回: {', '.join(available)}"
     return path.read_text(encoding="utf-8")
 
@@ -126,3 +128,24 @@ def search_graph(query: str) -> str:
         return json.dumps({"error": str(e)}, ensure_ascii=False)
     except APIError as e:
         return json.dumps({"error": api_error_message(e.code)}, ensure_ascii=False)
+
+
+def make_quiz(lecture: int) -> str:
+    """指定した回（1始まりの整数）の用語集から1つ用語を選び、確認問題とその答えを返す。
+
+    「第2回の復習問題を出して」「確認問題を1問ちょうだい」のように、
+    特定の講義回の理解度チェックや確認問題を求められたときに使うこと。
+    """
+    glossary = load_glossary()
+    terms = [e for e in glossary if e["lecture"] == lecture]
+    if not terms:
+        available = sorted({e["lecture"] for e in glossary})
+        return f"第{lecture}回の用語は用語集にありません。指定できる回: {', '.join(map(str, available))}"
+    entry = random.choice(terms)
+    return json.dumps(
+        {
+            "question": f"「{entry['term']}」の意味は？",
+            "answer": entry["definition"],
+        },
+        ensure_ascii=False,
+    )
