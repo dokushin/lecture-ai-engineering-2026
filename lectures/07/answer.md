@@ -75,11 +75,50 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
+- どこまで進んだか：基礎
 - やったこと：
+  - `aws logs tail` の出力から、複数回やり取りした際のモデル・時刻・トークン数・実行時間を確認した
+  - 公開 URL・Cognito サインアップ画面・未ログイン時 API（`curl`）の挙動から公開範囲を整理した
+  - `terraform state list` で実リソース一覧を取得し、構成図の 7 つの役割と対応づけた
+  - 会話が長い前提で、Amazon Bedrock（Nova Lite）の推論月額試算を行った
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
+  - **動作**：
+    - 確認時刻：2026-12-06 12:43:04 UTC（JST 21:43:04）、および 13:22:38〜13:23:09 UTC（JST 22:22:38〜22:23:09）
+    - 使用モデル：`us.amazon.nova-lite-v1:0`
+    - トークン数（`usage`）：
+      - 1 回目：入力 1 / 出力 52（計 53）
+      - 2 回目：入力 59 / 出力 67（計 126）
+      - 3 回目：入力 136 / 出力 512（計 648、`stopReason: "max_tokens"` で上限到達）
+      - 4 回目：入力 655 / 出力 124（計 779）
+    - 実行時間・メモリ（`REPORT`）：
+      - コールドスタート時（1・2 回目）：`Duration: 2607.35 ms`（`Init Duration: 356.45 ms`）、`Duration: 2878.55 ms`（`Init Duration: 265.84 ms`）
+      - ウォーム状態（3・4 回目）：`Duration: 2848.63 ms`（512 トークン生成）、`Duration: 1354.46 ms`（124 トークン生成）
+      - メモリ：`Memory Size: 128 MB`、`Max Memory Used: 90 MB`
+  - **公開範囲**：
+    - 画面の URL（CloudFront）：URL を知っていればログイン画面自体は開けるが、ログインしない限りチャット画面・機能は利用できない。
+    - サインアップ（Cognito）：画面に新規登録（Create Account）のタブがなく、`allowed_emails` で事前登録されたメールアドレス以外はサインアップもログインもできない。
+    - API（API Gateway）：Cognito オーソライザーが毎回のリクエストでトークンを検証するため、未ログイン（トークンなし）で直接 POST しても `401` が返り、Lambda は実行されない。
+  - **構成**（`terraform state list` との対応、`data.*` は参照用）：
+    - 画面の配信（CDN）：`aws_cloudfront_distribution.website`、`aws_cloudfront_origin_access_control.website`
+    - 画面ファイルの保存：`aws_s3_bucket.website`、`aws_s3_bucket_policy.website`、`aws_s3_bucket_public_access_block.website`、`aws_s3_bucket_cors_configuration.website`、`aws_s3_object.index_html`、`aws_s3_object.config_js`、`aws_s3_object.frontend[...]`
+    - 利用者の認証：`aws_cognito_user_pool.chatbot`、`aws_cognito_user_pool_client.chatbot`、`aws_cognito_user.allowed[0]`
+    - API の入口：`aws_api_gateway_rest_api.chatbot`、`aws_api_gateway_resource.chat`、`aws_api_gateway_method.chat_post`、`aws_api_gateway_integration.chat_post`、`aws_api_gateway_authorizer.cognito`、`aws_api_gateway_deployment.chatbot`、`aws_api_gateway_stage.prod`（および CORS 用の `options` / `gateway_response`）
+    - アプリの処理：`aws_lambda_function.chat`、`aws_iam_role.chat_lambda`、`aws_iam_role_policy_attachment.chat_lambda_basic`、`aws_lambda_permission.api_gateway`
+    - 回答の生成（Bedrock 呼び出し権限）：`aws_iam_role_policy.chat_lambda_bedrock`
+    - ログ：`aws_cloudwatch_log_group.chat_lambda`
+  - **月額試算**（無料利用枠を引く前）：
+    - 前提：利用者 100 人 × 1 日 10 回 × 20 日 ＝ **20,000 回 / 月**。会話が長い前提として、会話履歴が積み上がった 4 回目の実測値（**入力 655 トークン / 出力 124 トークン**）を 1 回あたりの基準とする。
+    - 単価（`us.amazon.nova-lite-v1:0` / `us-east-1`、クロスリージョン推論の追加料金なし）：入力 **$0.06 / 100万トークン**、出力 **$0.24 / 100万トークン**。
+    - 計算：
+      - 入力：`20,000 × 655 = 13,100,000 トークン（13.1M）` → `13.1 × $0.06 = $0.786`
+      - 出力：`20,000 × 124 = 2,480,000 トークン（2.48M）` → `2.48 × $0.24 = $0.5952`
+      - **推論の月額合計**：`$0.786 + $0.5952 = $1.3812`（**約 $1.38 / 月**）
+    - その他費用・無料枠：Bedrock 以外に Lambda・API Gateway・CloudFront・S3・CloudWatch Logs にも従量課金がかかる。Lambda（月 100 万リクエスト等）や CloudWatch Logs（月 5 GB 等）には常に無料枠、S3 や API Gateway には 12 か月無料枠、CloudFront には条件付き無料枠 / Free プランなどがあるが、本試算は無料枠適用前で算出した。
 - AI ツールを使った箇所と、自分で確かめた範囲：
+  - AI ツールを使った箇所：ログ（UTC→JST 変換やトークン推移）と `terraform state list` の役割整理、月額試算の検算、回答文の作成補助。
+  - 自分で確かめた範囲：実際のブラウザ画面でのログイン・複数ターンの会話テスト、`curl` による 401 応答の確認、`aws logs tail` および `terraform state list` の実行と出力値の目視確認。
 - 気づき・疑問：
+  - 会話を続けると過去のやり取りも履歴として毎回入力に含まれるため、1 回目（入力 1 トークン）から 4 回目（入力 655 トークン）へと入力トークンが急増し、長い会話ほど入力側のコストや上限管理が効いてくることが実測ログから分かった。また、3 回目は `stopReason: "max_tokens"`（512 トークン）で回答が途中で切れていた点も確認できた。
 
 ### 実装 の記録
 
