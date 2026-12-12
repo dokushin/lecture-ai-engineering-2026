@@ -34,8 +34,16 @@ EXPERIMENT = "lec08-gate"
 
 # 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
 CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
-
+CITATION_PAGES = re.compile(
+    r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*(p\.?\s*\d+(?:\s*[,、]\s*(?:p\.?\s*)?\d+)*)"
+)
+CHECK_NAMES = {
+    "citation": "出典",
+    "searched": "検索",
+    "no_search_error": "検索エラーなし",
+    "expected_lecture": "根拠の回",
+    "cited_pages": "出典のページ",
+}
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
     "モデル": ["model"],
@@ -81,7 +89,8 @@ def start_recording():
     mlflow.set_tracking_uri(f"sqlite:///{MLFLOW_DIR / 'mlflow.db'}")
     if mlflow.get_experiment_by_name(EXPERIMENT) is None:
         # トレースの本体も .cache/mlflow/ に置く（指定しないと、実行した場所に mlruns/ ができる）
-        mlflow.create_experiment(EXPERIMENT, artifact_location=(MLFLOW_DIR / "artifacts").as_uri())
+        mlflow.create_experiment(EXPERIMENT, artifact_location=(
+            MLFLOW_DIR / "artifacts").as_uri())
     mlflow.set_experiment(EXPERIMENT)
     return mlflow
 
@@ -138,7 +147,8 @@ def stage0(current: dict, baseline: dict | None) -> bool:
     if baseline:
         changed = changed_categories(current, baseline["fingerprint"])
         if changed:
-            print(f"  ベースラインから変わったもの: {'、'.join(changed)}（答えが変わりうるので、段階1で測る必要があります）")
+            print(
+                f"  ベースラインから変わったもの: {'、'.join(changed)}（答えが変わりうるので、段階1で測る必要があります）")
         else:
             print("  ベースラインから変わったもの: なし（答えを決めるものは同じです。CI なら段階1を省けます）")
     else:
@@ -157,12 +167,17 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
     retrieved は、検索で取得したページの (回, ページ) の集まり。例: {(2, 51), (2, 52)}
     """
     cited = {int(n) for n in CITATION.findall(answer)}
-    # TODO(第8回 宿題・実装): 回答に書いたページが retrieved に含まれるかを確かめるルールを足そう
+    cited_pages = {
+        (int(lec), int(page))
+        for lec, pages in CITATION_PAGES.findall(answer)
+        for page in re.findall(r"\d+", pages)
+    }
     return {
         "citation": bool(cited),
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
         "expected_lecture": expect_lecture in cited,
+        "cited_pages": bool(cited_pages) and cited_pages <= retrieved,
     }
 
 
@@ -184,9 +199,11 @@ def run_case(agent, case: dict, model) -> dict:
                 payload = {}
             if payload.get("error"):
                 search_errors.append(payload["error"])
-            retrieved |= {(hit["lecture"], hit["page"]) for hit in payload.get("results", [])}
+            retrieved |= {(hit["lecture"], hit["page"])
+                          for hit in payload.get("results", [])}
     answer = str(result.output)
-    checks = check_answer(answer, called, search_errors, case["expect_lecture"], retrieved)
+    checks = check_answer(answer, called, search_errors,
+                          case["expect_lecture"], retrieved)
     usage = result.usage
     return {
         "id": case["id"],
@@ -224,9 +241,11 @@ def run_case_with_retry(agent, case: dict, model, wait: float) -> dict:
 
 
 def print_case(r: dict) -> None:
-    marks = "  ".join(f"{CHECK_NAMES[k]} {'✓' if ok else '✗'}" for k, ok in r["checks"].items())
+    marks = "  ".join(
+        f"{CHECK_NAMES[k]} {'✓' if ok else '✗'}" for k, ok in r["checks"].items())
     verdict = "合格" if r["passed"] else "不合格"
-    print(f"  {r['id']:<14} {marks}  → {verdict}（モデル応答 {r['requests']} 回・{r['latency_sec']:.1f} 秒）")
+    print(
+        f"  {r['id']:<14} {marks}  → {verdict}（モデル応答 {r['requests']} 回・{r['latency_sec']:.1f} 秒）")
     if not r["passed"]:
         for error in r["search_errors"]:
             print(f"      検索のエラー: {error}")
@@ -275,7 +294,9 @@ def print_summary(metrics: dict, baseline: dict | None) -> None:
               ("search_error_rate", "検索エラーの割合"), ("requests_per_question", "1回の質問のモデル応答")]
     for key, label in labels:
         value = metrics[key]
-        text = f"{value:.2f}" + (f" ± {metrics[key + '_std']:.2f}" if key + "_std" in metrics else "")
+        text = f"{value:.2f}" + \
+            (f" ± {metrics[key + '_std']:.2f}" if key +
+             "_std" in metrics else "")
         if baseline and key in baseline.get("metrics", {}):
             base = baseline["metrics"][key]
             text += f"（ベースライン {base:.2f}" + (
@@ -289,16 +310,22 @@ def print_summary(metrics: dict, baseline: dict | None) -> None:
 # ---------------------------------------------------------------- 実行
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="品質ゲート：段階0（テスト）→ 段階1（退行ケース）")
-    parser.add_argument("--stage", type=int, choices=[0, 1], default=1, help="どの段階まで走らせるか（既定 1）")
-    parser.add_argument("--repeat", type=int, default=1, help="退行ケースを同じ条件で何回まわすか（既定 1）")
+    parser.add_argument("--stage", type=int,
+                        choices=[0, 1], default=1, help="どの段階まで走らせるか（既定 1）")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="退行ケースを同じ条件で何回まわすか（既定 1）")
     parser.add_argument("--name", help="MLflow の run の名前（既定はコミット）")
-    parser.add_argument("--wait", type=float, default=30, help="レート制限のときに待つ秒数（既定 30）")
-    parser.add_argument("--no-record", action="store_true", help="MLflow に記録しない")
-    parser.add_argument("--save-baseline", action="store_true", help="結果をベースラインとして保存する（講師用）")
+    parser.add_argument("--wait", type=float, default=30,
+                        help="レート制限のときに待つ秒数（既定 30）")
+    parser.add_argument("--no-record", action="store_true",
+                        help="MLflow に記録しない")
+    parser.add_argument("--save-baseline", action="store_true",
+                        help="結果をベースラインとして保存する（講師用）")
     args = parser.parse_args(argv)
 
     mlflow = None if args.no_record else start_recording()
-    from app import agent as agent_module  # autolog の後に import する（start_recording の説明）
+    # autolog の後に import する（start_recording の説明）
+    from app import agent as agent_module
 
     config = load_gate_config()
     baseline = load_baseline()
@@ -314,7 +341,8 @@ def main(argv: list[str] | None = None) -> int:
 
     with (mlflow.start_run(run_name=name) if mlflow else nullcontext()):
         if mlflow:
-            mlflow.log_params({**current, "git_commit": commit, "git_dirty": dirty, "repeat": args.repeat})
+            mlflow.log_params({**current, "git_commit": commit,
+                              "git_dirty": dirty, "repeat": args.repeat})
 
         if not stage0(current, baseline):
             print("[判定] 不合格：段階0のテストが通りません。段階1（LLM を呼ぶ検査）は走らせずに止めます")
@@ -341,7 +369,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  --- {i + 1} 回目 ---")
                 one_round = []
                 for case in cases:
-                    r = run_case_with_retry(agent_module.agent, case, model, args.wait)
+                    r = run_case_with_retry(
+                        agent_module.agent, case, model, args.wait)
                     print_case(r)
                     one_round.append(r)
                 rounds.append(one_round)
@@ -354,20 +383,25 @@ def main(argv: list[str] | None = None) -> int:
         metrics = summarize(rounds)
         passed = all(r["passed"] for one_round in rounds for r in one_round)
         print_summary(metrics, baseline)
-        failed = sum(not r["passed"] for one_round in rounds for r in one_round)
+        failed = sum(not r["passed"]
+                     for one_round in rounds for r in one_round)
         if passed:
             print("[判定] 合格：退行ケースはすべて合格しました")
         else:
             print(f"[判定] 不合格：退行ケースのうち {failed} 件が不合格です。この変更はゲートで止まります")
 
-        versions = sorted({r["model_version"] for one_round in rounds for r in one_round})
+        versions = sorted({r["model_version"]
+                          for one_round in rounds for r in one_round})
         if mlflow:
             mlflow.log_param("model_version", ", ".join(versions))
             mlflow.log_metrics(metrics)
-            mlflow.log_dict({"fingerprint": current, "rounds": rounds}, "gate_result.json")
-            mlflow.set_tags({"gate": "pass" if passed else "fail", "stopped_at": "stage1"})
+            mlflow.log_dict(
+                {"fingerprint": current, "rounds": rounds}, "gate_result.json")
+            mlflow.set_tags(
+                {"gate": "pass" if passed else "fail", "stopped_at": "stage1"})
             mlflow.flush_trace_async_logging()
-            print(f"[run] MLflow に記録しました（experiment: {EXPERIMENT} ／ run: {name}）")
+            print(
+                f"[run] MLflow に記録しました（experiment: {EXPERIMENT} ／ run: {name}）")
             print("  画面で見るには、別のターミナルで次を実行します:")
             print("  uv run --with mlflow==3.18.0 mlflow server --backend-store-uri sqlite:///.cache/mlflow/mlflow.db --port 5000")
 
